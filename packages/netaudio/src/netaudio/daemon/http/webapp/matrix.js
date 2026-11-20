@@ -587,6 +587,8 @@ export function RoutingMatrix({
     header: MINIMUM_HEADER,
   });
   const busy = useRef(new Set());
+  const rangeDrag = useRef(null);
+  const skipClick = useRef(false);
 
   const contentWidth = layout.gutter + columns.length * CELL;
   const contentHeight = layout.header + rows.length * CELL;
@@ -709,6 +711,10 @@ export function RoutingMatrix({
     return outcome;
   };
   const onClick = async (event) => {
+    if (skipClick.current) {
+      skipClick.current = false;
+      return;
+    }
     const position = locate(event);
     if (!position) {
       return;
@@ -872,6 +878,166 @@ export function RoutingMatrix({
     }
   };
 
+  const channelIndices = (entries, start, direction, count) => {
+    const indices = [];
+    for (
+      let index = start;
+      index >= 0 && index < entries.length && indices.length < count;
+      index += direction
+    ) {
+      if (entries[index]?.kind === "channel") indices.push(index);
+    }
+    return indices;
+  };
+
+  const onPointerDown = (event) => {
+    if (!event.shiftKey || event.button !== 0) return;
+    const point = locate(event);
+    if (
+      !point ||
+      point.inGutter ||
+      point.inHeader ||
+      rows[point.rowIndex]?.kind !== "channel" ||
+      columns[point.columnIndex]?.kind !== "channel" ||
+      columns[point.columnIndex]?.sourceKind === "external"
+    )
+      return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    rangeDrag.current = { ...point, pointerId: event.pointerId };
+  };
+
+  const onPointerMove = (event) => {
+    const start = rangeDrag.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    const end = locate(event);
+    if (end && !end.inGutter && !end.inHeader) setHover(end);
+  };
+
+  const onPointerUp = async (event) => {
+    const start = rangeDrag.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    rangeDrag.current = null;
+    const end = locate(event);
+    skipClick.current = Boolean(end && !end.inGutter && !end.inHeader);
+    if (!end || end.inGutter || end.inHeader || locked) return;
+
+    const rowDirection = Math.sign(end.rowIndex - start.rowIndex);
+    const columnDirection = Math.sign(end.columnIndex - start.columnIndex);
+    if (!rowDirection || !columnDirection || rowDirection !== columnDirection)
+      return;
+
+    // Snap the endpoint to the nearest 1:1 channel pair along the diagonal.
+    const rowSteps = end.rowIndex - start.rowIndex;
+    const columnSteps = end.columnIndex - start.columnIndex;
+    const steps = Math.max(1, Math.round((rowSteps + columnSteps) / 2));
+    const count = Math.abs(steps) + 1;
+    const rowsToRoute = channelIndices(
+      rows,
+      start.rowIndex,
+      rowDirection,
+      count,
+    );
+    const columnsToRoute = channelIndices(
+      columns,
+      start.columnIndex,
+      columnDirection,
+      count,
+    );
+    const length = Math.min(rowsToRoute.length, columnsToRoute.length);
+    if (length < 2) return;
+    const firstVisualRow = rows[rowsToRoute[0]];
+    const firstVisualColumn = columns[columnsToRoute[0]];
+    const firstReceiver = flipped ? firstVisualColumn : firstVisualRow;
+    const firstTransmitter = flipped ? firstVisualRow : firstVisualColumn;
+    const firstState = cellState(
+      firstReceiver,
+      firstTransmitter,
+      subscriptionIndex,
+      pending,
+    );
+    if (firstState.kind === "pending") return;
+    const disconnectRange = Boolean(firstState.subscription);
+
+    for (let index = 0; index < length; index += 1) {
+      const visualRow = rows[rowsToRoute[index]];
+      const visualColumn = columns[columnsToRoute[index]];
+      const receiver = flipped ? visualColumn : visualRow;
+      const transmitter = flipped ? visualRow : visualColumn;
+      if (!receiver.device.online || !transmitter.device.online) {
+        setError(t("Both devices must be online to change this connection."));
+        return;
+      }
+      const state = cellState(
+        receiver,
+        transmitter,
+        subscriptionIndex,
+        pending,
+      );
+      if (state.kind === "pending") continue;
+      if (disconnectRange ? !state.subscription : Boolean(state.subscription))
+        continue;
+      if (["self-unsupported", "self-unavailable"].includes(state.kind)) {
+        setError(state.reason);
+        return;
+      }
+      const requestName = deviceRequestName(receiver.device);
+      const key = `${requestName}:${receiver.number}`;
+      if (busy.current.has(key)) continue;
+      busy.current.add(key);
+      const disconnect = Boolean(state.subscription);
+      const outcome = await requestSubscriptionChange(
+        disconnect
+          ? {
+              action: "remove",
+              rx_channel: receiver.number,
+              rx_device: requestName,
+            }
+          : {
+              action: "add",
+              rx_channel: receiver.number,
+              rx_device: requestName,
+              tx_channel: transmitter.name,
+              tx_device: transmitter.label,
+            },
+        () =>
+          runAction(
+            disconnect
+              ? t("unsubscribe {device} {channel}", {
+                  device: receiver.label,
+                  channel: receiver.name,
+                })
+              : t(
+                  "subscribe {receiverDevice} {receiverChannel} to {transmitterChannel}@{transmitterDevice}",
+                  {
+                    receiverDevice: receiver.label,
+                    receiverChannel: receiver.name,
+                    transmitterChannel: transmitter.name,
+                    transmitterDevice: transmitter.label,
+                  },
+                ),
+            () =>
+              disconnect
+                ? api.unsubscribe({
+                    rx_channel: receiver.number,
+                    rx_device: requestName,
+                  })
+                : api.subscribe({
+                    rx_channel: receiver.number,
+                    rx_device: requestName,
+                    tx_channel: transmitter.name,
+                    tx_device: transmitter.label,
+                  }),
+          ),
+      );
+      busy.current.delete(key);
+      if (!outcome.ok) {
+        setError(outcome.error.message);
+        return;
+      }
+    }
+  };
+
   const statusHover =
     hover &&
     ((hover.inHeader &&
@@ -939,6 +1105,12 @@ export function RoutingMatrix({
           }}
           onMouseMove=${(event) => setHover(locate(event))}
           onMouseLeave=${() => setHover(null)}
+          onPointerDown=${onPointerDown}
+          onPointerMove=${onPointerMove}
+          onPointerUp=${onPointerUp}
+          onPointerCancel=${() => {
+            rangeDrag.current = null;
+          }}
           onClick=${onClick}
         >
           <div class="matrix-spacer" style=${`width:${contentWidth}px;height:${contentHeight}px`}></div>
