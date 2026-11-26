@@ -32,6 +32,9 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v6
+      - id: version
+        shell: bash
+        run: echo "value=$(sed -n 's/^version = "\([^"]*\)"/\1/p' pyproject.toml | head -n 1)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
       - uses: astral-sh/setup-uv@v7
       - if: runner.os == 'macOS'
@@ -77,7 +80,7 @@ jobs:
           uv run --isolated --no-project python scripts/smoke_wheel_install.py "${wheel[0]}"
       - uses: actions/upload-artifact@v7
         with:
-          name: netaudio-0.6.2-${{ matrix.artifact }}
+          name: netaudio-${{ steps.version.outputs.value }}-${{ matrix.artifact }}
           path: dist/*.whl
           if-no-files-found: error
           retention-days: 30
