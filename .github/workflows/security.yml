@@ -24,12 +24,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          username: s00pcan
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Rebuild the release image on a newer base image
         shell: bash
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
           tag="$(gh release view --json tagName --jq .tagName)"
@@ -46,6 +44,12 @@ jobs:
             echo "${IMAGE}:${version} is on the current base image ${current}." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+            echo "DOCKERHUB_TOKEN is required to publish an updated release image." >&2
+            echo "Configure the repository Actions secret DOCKERHUB_TOKEN." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username s00pcan --password-stdin
           gh release download "$tag" --pattern 'netaudio-*-manylinux_*.whl' --dir "$release/dist"
           docker buildx build --file "$release/containers/Dockerfile" \
             --build-arg WHEELS=prebuilt --build-arg EXTRAS=redis \
@@ -57,6 +61,8 @@ jobs:
           echo "Rebuilt ${IMAGE}:${version} and latest on base ${current} (was ${published:-unknown})." >> "$GITHUB_STEP_SUMMARY"
       - name: Rebuild the edge image on a newer base image
         shell: bash
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
           current="$(python3 scripts/container_base.py current)"
@@ -65,6 +71,12 @@ jobs:
             echo "${IMAGE}:edge is on the current base image ${current}." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+            echo "DOCKERHUB_TOKEN is required to publish an updated edge image." >&2
+            echo "Configure the repository Actions secret DOCKERHUB_TOKEN." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username s00pcan --password-stdin
           docker buildx build --file containers/Dockerfile \
             --build-arg EXTRAS=redis --build-arg BASE_DIGEST="$current" \
             --build-arg VERSION=edge --build-arg REVISION="$GITHUB_SHA" \
