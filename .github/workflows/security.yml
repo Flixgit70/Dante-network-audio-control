@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "23 7 * * *"
   workflow_dispatch:
+    inputs:
+      rebuild_images:
+        description: Rebuild and publish Docker images as well as auditing dependencies
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: security
@@ -14,6 +20,7 @@ permissions:
 
 jobs:
   base-image:
+    if: github.event_name == 'schedule' || inputs.rebuild_images
     timeout-minutes: 60
     runs-on: ubuntu-24.04
     env:
@@ -30,7 +37,14 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
-          tag="$(gh release view --json tagName --jq .tagName)"
+          if ! tag="$(gh release view --json tagName --jq .tagName 2>&1)"; then
+            if [[ "$tag" == *"release not found"* ]]; then
+              echo "No GitHub release exists; skipping the release image rebuild." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "$tag" >&2
+            exit 1
+          fi
           version="${tag#v}"
           release="${RUNNER_TEMP}/release"
           git worktree add --detach "$release" "$tag"
@@ -100,10 +114,20 @@ jobs:
         run: |
           set -uo pipefail
           status=0
-          tag="$(gh release view --json tagName --jq .tagName)"
           release="${RUNNER_TEMP}/release"
-          git worktree add --detach "$release" "$tag"
-          for checkout in "$GITHUB_WORKSPACE" "$release"; do
+          checkouts=("$GITHUB_WORKSPACE")
+          if ! tag="$(gh release view --json tagName --jq .tagName 2>&1)"; then
+            if [[ "$tag" == *"release not found"* ]]; then
+              echo "No GitHub release exists; auditing master only." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$tag" >&2
+              exit 1
+            fi
+          else
+            git worktree add --detach "$release" "$tag"
+            checkouts+=("$release")
+          fi
+          for checkout in "${checkouts[@]}"; do
             name="master"
             [ "$checkout" = "$release" ] && name="$tag"
             if report="$(uv run --no-project --python 3.13 python scripts/audit_dependencies.py --root "$checkout" 2>&1)"; then
