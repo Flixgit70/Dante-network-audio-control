@@ -128,6 +128,23 @@ Or with pip:
 pip install netaudio
 ```
 
+### Install this GitHub fork
+
+To install the version maintained in this repository instead of the PyPI
+release, use `uv` to install directly from the `master` branch:
+
+```bash
+uv tool install --force --reinstall --python 3.12 \
+  "git+https://github.com/Flixgit70/Dante-network-audio-control.git@master"
+```
+
+This builds the native components during installation. On macOS, install Git,
+the Xcode Command Line Tools, and Rust 1.89 or newer first. To update to the
+latest commit on `master`, run the same command again.
+
+To install a specific branch, replace `master` after `@` with its branch name.
+For development from a local checkout, see [From source](#from-source).
+
 ### Arch Linux
 
 Install the [netaudio AUR package](https://aur.archlinux.org/packages/netaudio).
